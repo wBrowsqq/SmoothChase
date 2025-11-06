@@ -29,8 +29,6 @@ local function CalculateUpdateTime(Distance)
 	return Chosen
 end
 
-
-
 -- Validates and computes path toward the entity's Target
 local function GetTarget(Entity, RootPart)
 	local Target = Entity.Target
@@ -68,6 +66,20 @@ local function GetTarget(Entity, RootPart)
 	return nil, nil, nil
 end
 
+-- Helper to safely get RootPart with timeout to prevent infinite yield
+local function GetRootPart(Character, timeout)
+	timeout = timeout or 2
+	local RootPart = Character.PrimaryPart or Character:FindFirstChild("HumanoidRootPart")
+	if not RootPart then
+		local success
+		success, RootPart = pcall(function()
+			return Character:WaitForChild("HumanoidRootPart", timeout)
+		end)
+		if not success or not RootPart then return nil end
+	end
+	return RootPart
+end
+
 -- Helper to make a humanoid jump
 local function SetJump(Humanoid)
 	local State = Humanoid:GetState()
@@ -79,20 +91,20 @@ end
 -- Asynchronously follows a list of PathWaypoints
 local function FollowWaypoints(Entity, Waypoints)
 	local Character = Entity.Character
-	if not Character then return end
+	if not Character or Entity.Stopped then return end
 
 	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
-	local RootPart = Character.PrimaryPart or Character:WaitForChild("HumanoidRootPart")
+	if not Humanoid then return end
+
+	local RootPart = GetRootPart(Character, 0.1)
+	if not RootPart then return end
+	
 	local DefaultSpeed = Entity.DefaultWalkSpeed
 
 	Entity.Thread = task.spawn(function()
 		Entity.ThreadStatus = "Running"
 
-		
-		
-
 		for Index = 3, #Waypoints do
-			
 			-- Wait until Entity is on ground
 			while Humanoid.FloorMaterial == Enum.Material.Air do
 				task.wait()
@@ -134,7 +146,9 @@ end
 -- Generates random roam waypoints when no target is found
 local function GetRoamPosition(Entity)
 	local Character = Entity.Character
-	local RootPart = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Character then return nil end
+
+	local RootPart = GetRootPart(Character, 0.1)
 	if not RootPart then return nil end
 
 	local Path = Entity.Path
@@ -165,8 +179,13 @@ end
 -- Main entity loop: chases or roams based on availability of path
 local function RunEntity(Entity)
 	local Character = Entity.Character
-	local RootPart = Character:WaitForChild("HumanoidRootPart")
+	if not Character then return end
+
+	local RootPart = GetRootPart(Character, 2)
+	if not RootPart then return end
+
 	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid then return end
 
 	-- Optimize network ownership
 	for _, Part in ipairs(Character:GetDescendants()) do
@@ -175,7 +194,7 @@ local function RunEntity(Entity)
 		end
 	end
 
-	while Character.Parent do
+	while Character.Parent and not Entity.Stopped do
 		local StartTick = tick()
 		local TargetPos, Waypoints, UpdateTime = GetTarget(Entity, RootPart)
 
@@ -232,11 +251,27 @@ function Module.CreateChase(Character:Model, AgentRadius:number, CanJump:boolean
 		CanRoam = CanRoam or false,
 		Target = nil,
 		Thread = nil,
-		ThreadStatus = nil
+		ThreadStatus = nil,
+		Stopped = false  -- Add stopped flag
 	}
 	table.insert(Entities, Entity)
 	task.spawn(function() RunEntity(Entity) end)
 	return Entity
+end
+
+-- Public API: Stop an entity from pathfinding
+function Module.EndChase(Entity)
+	if not Entity then return end
+	
+	Entity.Stopped = true
+	
+	-- Cancel any running thread
+	if Entity.Thread then
+		task.cancel(Entity.Thread)
+		Entity.Thread = nil
+	end
+	
+	Entity.ThreadStatus = "Dead"
 end
 
 return Module
